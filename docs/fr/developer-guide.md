@@ -30,10 +30,14 @@
 ```
 budgie/
 ├── .github/
-│   ├── copilot-instructions.md    # Instructions Copilot
+│   ├── copilot-instructions.md    # Renvoie Copilot vers AGENTS.md
 │   └── workflows/
 │       ├── ci.yml                 # CI — lint, vérification de types, tests
-│       └── docker.yml             # CI/CD — build image Docker sur GHCR
+│       └── docker.yml             # Release — image Docker sur GHCR, tag, release GitHub
+├── .claude/skills/release/        # Le skill /release (procédure de release)
+├── AGENTS.md                      # Consignes des agents de code (CLAUDE.md l'importe)
+├── RELEASE_NOTES.md               # Notes de la version courante, publiées avec la release
+├── docs/agents/                   # Conventions du suivi en tickets (lots, tickets, statuts)
 ├── alembic/                       # Migrations de base de données
 │   └── versions/
 ├── budgie/                        # Package Python backend
@@ -64,6 +68,7 @@ budgie/
 │   │   ├── category_rule.py
 │   │   ├── envelope.py
 │   │   ├── payee.py
+│   │   ├── recurring_payment.py   # Débits récurrents classés (abonnements) et leurs libellés rattachés
 │   │   ├── transaction.py
 │   │   └── user.py
 │   ├── schemas/                   # Schémas Pydantic requête/réponse
@@ -77,6 +82,8 @@ budgie/
 │   │   ├── envelope.py
 │   │   ├── importer.py
 │   │   ├── payee.py
+│   │   ├── recurring.py           # Propositions, verdicts, coût des abonnements
+│   │   ├── recurring_detection.py # Détection pure des débits récurrents
 │   │   ├── transaction.py
 │   │   └── user.py
 │   ├── config.py                  # Pydantic Settings
@@ -462,6 +469,34 @@ Documentation interactive disponible à `http://localhost:8000/docs` (Swagger UI
 | `GET/POST` | `/api/payees` |
 | `PUT/DELETE` | `/api/payees/{id}` |
 
+### Paiements récurrents (abonnements)
+
+| Méthode | Chemin | Notes |
+|---|---|---|
+| `GET` | `/api/recurring/candidates` | Débits importés récurrents pas encore classés |
+| `GET` | `/api/recurring` | Paiements classés avec leur statut calculé, plus `monthly_total`, `yearly_total`, `attention_count` |
+| `POST` | `/api/recurring` | `{key, name, amount, period, kind}` — `kind` : `subscription`, `other`, `dismissed` |
+| `PATCH` | `/api/recurring/{id}` | `name`, `kind`, `amount`, `category_id`, `cancelled_at` (envoyer `null` pour effacer) |
+| `DELETE` | `/api/recurring/{id}` | Oublie le verdict : les débits redeviennent une proposition |
+| `POST` | `/api/recurring/{id}/aliases` | `{key, amount}` — rattache le libellé d'une proposition au paiement |
+| `POST` | `/api/recurring/{id}/merge` | `{other_id}` — le paiement absorbe les libellés d'un autre, qui est supprimé |
+| `DELETE` | `/api/recurring/{id}/aliases/{alias_id}` | Détache un libellé rattaché : ses débits redeviennent une proposition |
+| `POST` | `/api/recurring/{id}/accept-price` | Prend le dernier montant prélevé comme nouvelle référence du libellé (principal ou rattaché) qui l'a prélevé |
+| `GET` | `/api/recurring/board` | Chaque ligne de service (classée ou non) avec ses tarifs, `running`, `likely_other`, les totaux, `as_of` (date du dernier débit importé), les suggestions de lien (les refusées écartées avant l'appariement) et `refused_count` |
+| `POST` | `/api/recurring/link` | Références de lignes `{earlier, later}` — la plus récente absorbe l'autre (classée abonnement s'il le faut) |
+| `POST` | `/api/recurring/link/refuse` | `{earlier_key, later_key}` — refuse une suggestion de lien, qui ne revient plus (table `recurring_link_refusals`) |
+| `DELETE` | `/api/recurring` | Oublie tous les classements de l'utilisateur (étiquettes comprises) ; les transactions importées restent |
+| `GET` | `/api/recurring/summary` | La page de présentation : les paiements gardés (`subscription` ou `other`) encore en cours à la date `as_of`, chacun avec ses prélèvements (du plus récent au plus ancien), ses tarifs et ses `tag_ids` ; les `tags` de l'utilisateur ; `subscriptions_monthly`/`_yearly`, `monthly_total`/`yearly_total` (tous les paiements listés), `to_confirm_count` (lignes en cours pas encore classées) et `attention_count` |
+| `GET` | `/api/recurring/tags` | Les étiquettes de l'utilisateur, par nom |
+| `POST` | `/api/recurring/tags` | `{name}` — crée une étiquette ; renvoie celle qui existe déjà si l'utilisateur a ce nom (sans tenir compte de la casse) |
+| `DELETE` | `/api/recurring/tags/{tag_id}` | Supprime une étiquette ; renvoie la présentation |
+| `PUT` | `/api/recurring/{id}/tags/{tag_id}` | Pose une étiquette sur un paiement ; renvoie la présentation |
+| `DELETE` | `/api/recurring/{id}/tags/{tag_id}` | Retire une étiquette d'un paiement ; renvoie la présentation |
+
+Les débits ne sont pas liés à un paiement : ils sont retrouvés à chaque lecture par libellé bancaire normalisé (`match_key`, plus les libellés rattachés au paiement dans `recurring_payment_aliases`) et montant, après déchiffrement (`services/recurring_detection.py` porte les seuils en constantes nommées).
+Seules les transactions importées (`import_hash` renseigné) comptent, pour qu'une dépense saisie et pointée avec une ligne bancaire ne compte pas deux fois.
+Les étiquettes vivent dans `recurring_tags` (une ligne par étiquette de l'utilisateur, `name` chiffré) et `recurring_payment_tags` (la liaison plusieurs-à-plusieurs) ; les noms sont comparés et triés en Python après déchiffrement, et les routes d'étiquettes répondent 404 sauf si le paiement et l'étiquette appartiennent tous deux à l'utilisateur.
+
 ### Utilisateurs
 
 | Méthode | Chemin | Notes |
@@ -539,7 +574,9 @@ Règles évaluées par `priority DESC` :
 |---|---|---|
 | `payee` / `memo` | `contains` | `pattern.lower() in field.lower()` |
 | `payee` / `memo` | `exact` | `field.lower() == pattern.lower()` |
-| `payee` / `memo` | `regex` | `re.search(pattern, field, re.IGNORECASE)` |
+| `payee` / `memo` | `regex` | `safe_regex.search(pattern, field)` (RE2, sans tenir compte de la casse) |
+
+Les regex écrites par les utilisateurs passent par `services/safe_regex.py`, jamais par `re` : RE2 cherche en temps linéaire quel que soit le motif. Il n'a ni assertions avant/arrière, ni références arrière, ni `\Z`, et ses `\d`, `\w`, `\s` et `\b` ne connaissent que l'ASCII. Un motif qu'il refuse reçoit un `422` à l'écriture de la règle ; une règle déjà en base avec un tel motif est ignorée, avec un avertissement.
 
 Retourne `(category_id, "rule")` à la première correspondance, ou `(None, "none")`.
 
@@ -770,25 +807,32 @@ Situé dans `.github/workflows/docker.yml`.
 
 | Propriété | Valeur |
 |---|---|
-| Déclencheur | Push sur `main` / `develop` + workflow_dispatch (manuel) |
+| Déclencheur | Push sur `main` (fusion de release) ou `develop` + workflow_dispatch (manuel) |
 | Registry | GitHub Container Registry (GHCR) |
 | Image | `ghcr.io/davidp57/budgie` |
 
-**Étapes :**
+**Sur un push vers `main` :**
 
-1. Checkout du code
-2. Login GHCR via `docker/login-action@v3`
-3. Extraction metadata (tags : branche, semver, `latest`) via `docker/metadata-action@v5`
-4. Build & push via `docker/build-push-action@v6`
-5. Smoke test : démarre le conteneur et vérifie `curl /api/health`
+1. Lit la version dans `pyproject.toml` ; si le tag `vX.Y.Z` existe déjà, s'arrête : rien à publier
+2. Vérifie que la première ligne de `RELEASE_NOTES.md` est `# Budgie — X.Y.Z`
+3. Construit et pousse l'image étiquetée `latest` et `X.Y.Z`
+4. Smoke test : démarre le conteneur et vérifie `curl /api/health`
+5. Crée le tag `vX.Y.Z` et la release GitHub avec `RELEASE_NOTES.md` (pré-release tant que la version est en `0.x`)
 
-### Déclencher un build
+**Sur un push vers `develop`** (toute fusion), il construit, teste et pousse `develop-latest` et `develop-<sha court>` (pour revenir à une fusion donnée), sans tag ni release.
+
+**Lancé à la main** sur une branche, il construit et pousse seulement `<branche>-latest` (`latest` pour `main`), sans tag ni release.
+
+Les exécutions d'une même branche passent dans l'ordre des push : une fusion plus récente n'est jamais écrasée par une exécution plus ancienne qui finirait après elle.
+
+### Sortir une version
+
+Une release suit le skill `/release` (`.claude/skills/release/SKILL.md`) : version dans `pyproject.toml`, `CHANGELOG.md` et `RELEASE_NOTES.md` sur une branche `chore/RELEASE-X.Y.Z` fusionnée dans `develop`, puis une PR `develop` → `main` fusionnée par un commit de fusion, qui publie.
+`tests/test_changelog.py` vérifie que `[Unreleased]` est ouvert, que la version a son entrée dans le changelog et que les notes de version parlent d'elle.
 
 ```bash
-# Pousser sur main ou develop → build automatique
-git push origin main
-
-# Ou manuellement : Actions → docker → Run workflow
+# Reconstruire l'image develop à la main (Actions → CI-Docker → Run workflow → branche develop)
+gh workflow run docker.yml --ref develop
 ```
 
 ---
@@ -839,7 +883,7 @@ Le conteneur expose le port **8000** en interne ; `docker-compose.yml` le mappe 
 
 ### Déploiement Synology
 
-Voir le [Guide utilisateur — section Déploiement Docker](user-guide.md#14-déploiement-docker) pour les instructions complètes (SSH, Portainer, proxy inverse HTTPS).
+Voir le [Guide utilisateur — section Déploiement Docker](user-guide.md#15-déploiement-docker) pour les instructions complètes (SSH, Portainer, proxy inverse HTTPS).
 
 ---
 
@@ -850,7 +894,7 @@ Toutes les variables chargées par `budgie/config.py` (Pydantic `BaseSettings`) 
 | Variable | Défaut | Description |
 |---|---|---|
 | `DATABASE_URL` | `sqlite+aiosqlite:///data/budgie.db` | URL de la base SQLAlchemy async |
-| `SECRET_KEY` | `change-me-in-production` | Clé HMAC de signature JWT — **à changer** |
+| `SECRET_KEY` | *(valeur d'exemple, refusée)* | Clé HMAC de signature JWT — le démarrage échoue tant qu'elle ne fait pas au moins 32 caractères (`check_secret_key`) |
 | `ALGORITHM` | `HS256` | Algorithme JWT |
 | `ACCESS_TOKEN_EXPIRE_MINUTES` | `1440` | Durée de vie du token (24 h) |
 | `UPLOAD_DIR` | `data/uploads` | Répertoire temporaire pour les fichiers importés |
@@ -912,7 +956,7 @@ Toutes les variables chargées par `budgie/config.py` (Pydantic `BaseSettings`) 
 | Dérivation de clé | **Argon2id** | time_cost=3, memory_cost=64 MiB, parallelism=4, sortie 256 bits |
 | Vérification de la clé | **Challenge blob** | Chiffrement AES-GCM d'un sel aléatoire de 32 octets ; le tag GCM valide la clé |
 | Authentification | **WebAuthn (Passkeys)** | `py_webauthn` (backend), API `navigator.credentials` (navigateur) |
-| Repli PIN | **PBKDF2-HMAC-SHA256** | 100k itérations, sel spécifique à l'appareil, encapsule la clé dans `localStorage` (nécessite HTTPS) |
+| Déverrouillage par passkey | **WebAuthn PRF** | La sortie PRF sert de clé AES-256-GCM pour encapsuler la passphrase dans `localStorage` (nécessite HTTPS) |
 | Document de récupération | **fpdf2** | PDF unique avec passphrase + QR code |
 
 ### Architecture
@@ -921,17 +965,16 @@ Toutes les variables chargées par `budgie/config.py` (Pydantic `BaseSettings`) 
 ┌────────────────────────────────────────────────────────────┐
 │                        CLIENT                              │
 │                                                            │
-│  ┌──────────────┐   ┌──────────────┐   ┌───────────────┐  │
-│  │   Passkey     │   │  PIN + LS    │   │  Passphrase   │  │
-│  │ (biométrie)  │   │  (repli)     │   │  (initial /   │  │
-│  │              │   │              │   │  récupération)│  │
-│  └──────┬───────┘   └──────┬───────┘   └──────┬────────┘  │
-│         │                  │                   │           │
-│         ▼                  ▼                   ▼           │
-│   Déverrouille la     Déchiffre la       Argon2id        │
-│   clé locale chiffrée clé locale chiffrée dérive la clé   │
-│         │                  │                   │           │
-│         └──────────────────┴───────────────────┘           │
+│  ┌──────────────────────┐        ┌──────────────────────┐  │
+│  │  Passkey (PRF)       │        │  Passphrase          │  │
+│  │  (usage quotidien)   │        │  (initial / récup.)  │  │
+│  └──────────┬───────────┘        └──────────┬───────────┘  │
+│             │                               │              │
+│             ▼                               ▼              │
+│     Déchiffre la passphrase           Saisie par           │
+│     locale (clé PRF)                  l'utilisateur        │
+│             │                               │              │
+│             └───────────────┬───────────────┘              │
 │                            │                               │
 │                  clé_chiffrement (bytes)                    │
 │                            │                               │
@@ -991,18 +1034,17 @@ Toutes les variables chargées par `budgie/config.py` (Pydantic `BaseSettings`) 
 | `budgie/api/webauthn.py` | Endpoints WebAuthn (enregistrement & connexion) |
 | `budgie/models/webauthn.py` | Modèle ORM `WebAuthnCredential` |
 | `budgie/schemas/webauthn.py` | Schémas Pydantic WebAuthn |
-| `frontend/src/composables/usePinStorage.ts` | Chiffrement PIN, stockage clé localStorage |
+| `frontend/src/composables/usePrfStorage.ts` | Encapsulation de la passphrase avec la sortie PRF de la passkey |
 | `frontend/src/composables/useWebAuthn.ts` | Wrapper `navigator.credentials` |
 
 ### Flux de chiffrement
 
 1. **Inscription** : l'utilisateur crée username + mot de passe + passphrase → Argon2id dérive la clé → challenge blob créé → document PDF de récupération généré.
-2. **Connexion quotidienne (Passkey)** : authentification biométrique → obtention du JWT → la clé de chiffrement est déverrouillée séparément via PIN ou passphrase sur l'écran de déverrouillage.
-3. **Connexion quotidienne (PIN)** : PIN saisi → PBKDF2 dérive la clé d'encapsulation → déchiffre la clé depuis `localStorage` → clé envoyée au serveur.
-4. **Connexion de secours (passphrase)** : l'utilisateur saisit la passphrase → Argon2id redérive la clé → clé envoyée au serveur.
-5. **Accès aux données** : la couche service déchiffre en RAM avec la clé de session → sert le texte clair via l'API → le client affiche normalement.
-6. **Écriture de données** : la couche service chiffre chaque champ avec un nonce unique → stocke le blob base64 dans SQLite.
-7. **Déconnexion / expiration du token** : clé purgée du store en mémoire.
+2. **Connexion quotidienne (Passkey)** : authentification biométrique → obtention du JWT → la sortie PRF déchiffre la passphrase stockée localement, sinon la passphrase est saisie sur l'écran de déverrouillage.
+3. **Connexion de secours (passphrase)** : l'utilisateur saisit la passphrase → Argon2id redérive la clé → clé envoyée au serveur.
+4. **Accès aux données** : la couche service déchiffre en RAM avec la clé de session → sert le texte clair via l'API → le client affiche normalement.
+5. **Écriture de données** : la couche service chiffre chaque champ avec un nonce unique → stocke le blob base64 dans SQLite.
+6. **Déconnexion / expiration du token** : clé purgée du store en mémoire.
 
 ### Migration des comptes existants
 
@@ -1041,7 +1083,7 @@ a été écrit par une ancienne version du serveur qui n'avait jamais chiffré l
 de déclencher la migration de façon transparente au prochain déverrouillage.
 
 #### Passkeys optionnelles
-Les Passkeys ne sont jamais obligatoires. Un utilisateur migré peut toujours s'authentifier avec mot de passe + passphrase. Passkeys et PIN sont uniquement des couches de confort.
+Les Passkeys ne sont jamais obligatoires. Un utilisateur migré peut toujours s'authentifier avec mot de passe + passphrase. Les Passkeys sont uniquement une couche de confort.
 
 ### Mesures de sécurité
 
@@ -1049,7 +1091,7 @@ Les Passkeys ne sont jamais obligatoires. Un utilisateur migré peut toujours s'
 |---|---|
 | Interception de la clé en transit | HTTPS obligatoire (TLS 1.2+) |
 | Clé sur disque | Jamais écrite sur disque — RAM uniquement, purgée à la déconnexion/redémarrage |
-| Force brute du PIN | 5 tentatives échouées → purge de la clé locale |
+| Copie du profil navigateur | La passphrase stockée localement est encapsulée par une clé qui ne quitte jamais l'authentificateur (PRF) ; l'ancienne option PIN à 4–6 chiffres a été retirée, car un PIN aussi court se retrouve hors ligne par force brute |
 | Dump de la mémoire serveur | Clé présente uniquement pendant la session active ; `mlock` recommandé en production |
 | Vol de la base de données | Toutes les données sont chiffrées AES-256-GCM — inutilisables sans la clé |
 | Passphrase perdue | Données irrécupérables par conception — le document PDF de récupération atténue ce risque |

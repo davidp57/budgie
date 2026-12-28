@@ -1,17 +1,35 @@
 """Pydantic schemas for CategoryRule model."""
 
-import re
 from typing import Literal, Self
 
 from pydantic import BaseModel, Field, model_validator
 
-# Heuristic pattern that detects catastrophically backtracking constructs such as
-# ``(X+)+``, ``(X*)*``, ``(X+)*``.  These are rejected to mitigate ReDoS attacks.
-_REDOS_HEURISTIC = re.compile(r"\([^()]*[+*][^()]*\)[+*?]")
+from budgie.services.safe_regex import check_pattern
 
 MatchField = Literal["payee", "memo"]
 MatchType = Literal["contains", "exact", "regex"]
 TransactionType = Literal["any", "debit", "credit"]
+
+PATTERN_MAX_LENGTH = 100
+
+
+def check_rule_pattern(pattern: str, match_type: str) -> None:
+    """Validate that a regex rule pattern can be run by the rule engine.
+
+    Only ``"regex"`` patterns are checked; other match types accept any text.
+    Shared by the creation schema and by the update service, which must
+    validate the *merged* rule (a partial update may change only the pattern
+    of a rule that is already a regex, or only its match type).
+
+    Args:
+        pattern: Pattern text.
+        match_type: One of ``"contains"``, ``"exact"``, ``"regex"``.
+
+    Raises:
+        ValueError: If the regex is invalid or not supported.
+    """
+    if match_type == "regex":
+        check_pattern(pattern)
 
 
 class CategoryRuleCreate(BaseModel):
@@ -30,7 +48,7 @@ class CategoryRuleCreate(BaseModel):
         max_amount: Optional upper bound on abs(amount) in centimes (inclusive).
     """
 
-    pattern: str = Field(..., min_length=1, max_length=100)
+    pattern: str = Field(..., min_length=1, max_length=PATTERN_MAX_LENGTH)
     match_field: MatchField
     match_type: MatchType
     category_id: int
@@ -52,21 +70,11 @@ class CategoryRuleCreate(BaseModel):
 
     @model_validator(mode="after")
     def validate_regex_pattern(self) -> Self:
-        """Validate regex patterns for syntax errors and ReDoS risk.
+        """Validate that a regex pattern can be run by the rule engine.
 
         Only applies when ``match_type`` is ``"regex"``.
         """
-        if self.match_type != "regex":
-            return self
-        try:
-            re.compile(self.pattern)
-        except re.error as exc:
-            raise ValueError(f"Invalid regex pattern: {exc}") from exc
-        if _REDOS_HEURISTIC.search(self.pattern):
-            raise ValueError(
-                "Regex pattern may cause catastrophic backtracking (ReDoS). "
-                "Avoid nested quantifiers such as (X+)+ or (X*)*."
-            )
+        check_rule_pattern(self.pattern, self.match_type)
         return self
 
 
@@ -114,7 +122,7 @@ class CategoryRuleUpdate(BaseModel):
         max_amount: New upper bound on abs(amount) in centimes.
     """
 
-    pattern: str | None = Field(None, min_length=1, max_length=200)
+    pattern: str | None = Field(None, min_length=1, max_length=PATTERN_MAX_LENGTH)
     match_field: MatchField | None = None
     match_type: MatchType | None = None
     category_id: int | None = None

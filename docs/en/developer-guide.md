@@ -30,10 +30,14 @@
 ```
 budgie/
 ├── .github/
-│   ├── copilot-instructions.md    # Copilot instructions
+│   ├── copilot-instructions.md    # Points Copilot to AGENTS.md
 │   └── workflows/
 │       ├── ci.yml                 # CI — lint, type check, tests
-│       └── docker.yml             # CI/CD — Docker image build on GHCR
+│       └── docker.yml             # Release — Docker image on GHCR, tag, GitHub release
+├── .claude/skills/release/        # The /release skill (release procedure)
+├── AGENTS.md                      # Instructions for coding agents (CLAUDE.md imports it)
+├── RELEASE_NOTES.md               # Notes of the current version, published with the release
+├── docs/agents/                   # Issue tracker conventions (lots, tickets, status labels)
 ├── alembic/                       # Database migrations
 │   └── versions/
 ├── budgie/                        # Backend Python package
@@ -64,6 +68,7 @@ budgie/
 │   │   ├── category_rule.py
 │   │   ├── envelope.py
 │   │   ├── payee.py
+│   │   ├── recurring_payment.py   # Classified recurring debits (subscriptions) and their merged labels
 │   │   ├── transaction.py
 │   │   └── user.py
 │   ├── schemas/                   # Pydantic request/response schemas
@@ -77,6 +82,8 @@ budgie/
 │   │   ├── envelope.py
 │   │   ├── importer.py
 │   │   ├── payee.py
+│   │   ├── recurring.py           # Candidates, verdicts, subscription costs
+│   │   ├── recurring_detection.py # Pure detection of recurring debits
 │   │   ├── transaction.py
 │   │   └── user.py
 │   ├── config.py                  # Pydantic Settings
@@ -462,6 +469,34 @@ Interactive documentation available at `http://localhost:8000/docs` (Swagger UI)
 | `GET/POST` | `/api/payees` |
 | `PUT/DELETE` | `/api/payees/{id}` |
 
+### Recurring payments (subscriptions)
+
+| Method | Path | Notes |
+|---|---|---|
+| `GET` | `/api/recurring/candidates` | Recurring imported debits not classified yet |
+| `GET` | `/api/recurring` | Classified payments with computed status, plus `monthly_total`, `yearly_total`, `attention_count` |
+| `POST` | `/api/recurring` | `{key, name, amount, period, kind}` — `kind`: `subscription`, `other`, `dismissed` |
+| `PATCH` | `/api/recurring/{id}` | `name`, `kind`, `amount`, `category_id`, `cancelled_at` (send `null` to clear) |
+| `DELETE` | `/api/recurring/{id}` | Forget the verdict: the debits become a candidate again |
+| `POST` | `/api/recurring/{id}/aliases` | `{key, amount}` — merge a candidate's label into the payment |
+| `POST` | `/api/recurring/{id}/merge` | `{other_id}` — the payment absorbs the labels of another one, which is deleted |
+| `DELETE` | `/api/recurring/{id}/aliases/{alias_id}` | Detach a merged label: its debits become a candidate again |
+| `POST` | `/api/recurring/{id}/accept-price` | Take the latest debited amount as the new reference of the label (main or merged) that billed it |
+| `GET` | `/api/recurring/board` | Every service line (classified or not) with its price segments, `running`, `likely_other`, the totals, `as_of` (date of the most recent imported debit), link suggestions (refused ones left out before pairing) and `refused_count` |
+| `POST` | `/api/recurring/link` | `{earlier, later}` line refs — the later line absorbs the earlier one (classified as a subscription if needed) |
+| `POST` | `/api/recurring/link/refuse` | `{earlier_key, later_key}` — refuse a link suggestion; it is not made again (stored in `recurring_link_refusals`) |
+| `DELETE` | `/api/recurring` | Forget every classification of the user (tags included); imported transactions stay |
+| `GET` | `/api/recurring/summary` | The presentation page: the kept payments (`subscription` or `other`) still running as of `as_of`, each with its debits (most recent first), price segments and `tag_ids`; the user's `tags`; `subscriptions_monthly`/`_yearly`, `monthly_total`/`yearly_total` (every item), `to_confirm_count` (running lines not classified yet) and `attention_count` |
+| `GET` | `/api/recurring/tags` | The user's tags, by name |
+| `POST` | `/api/recurring/tags` | `{name}` — create a tag; returns the existing one when the user already has that name (case aside) |
+| `DELETE` | `/api/recurring/tags/{tag_id}` | Delete a tag; returns the summary |
+| `PUT` | `/api/recurring/{id}/tags/{tag_id}` | Put a tag on a payment; returns the summary |
+| `DELETE` | `/api/recurring/{id}/tags/{tag_id}` | Take a tag off a payment; returns the summary |
+
+Debits are not linked to a payment: they are matched at each read by normalized bank label (`match_key`, plus the labels merged into the payment in `recurring_payment_aliases`) and amount, after decryption (`services/recurring_detection.py` holds the thresholds as named constants).
+Only imported transactions (`import_hash` set) count, so that a manual expense reconciled with a bank line is not counted twice.
+Tags live in `recurring_tags` (one row per user tag, `name` encrypted) and `recurring_payment_tags` (the many-to-many link); names are compared and sorted in Python after decryption, and the tag routes answer 404 unless both the payment and the tag are the user's.
+
 ### Users
 
 | Method | Path | Notes |
@@ -539,7 +574,9 @@ Rules evaluated by `priority DESC`:
 |---|---|---|
 | `payee` / `memo` | `contains` | `pattern.lower() in field.lower()` |
 | `payee` / `memo` | `exact` | `field.lower() == pattern.lower()` |
-| `payee` / `memo` | `regex` | `re.search(pattern, field, re.IGNORECASE)` |
+| `payee` / `memo` | `regex` | `safe_regex.search(pattern, field)` (RE2, ignores case) |
+
+User-written regexes go through `services/safe_regex.py`, never through `re`: RE2 matches in linear time whatever the pattern. It has no look-around, backreferences or `\Z`, and its `\d`, `\w`, `\s` and `\b` are ASCII-only. A pattern it refuses gets a `422` when the rule is written; a stored rule with such a pattern is skipped with a warning.
 
 Returns `(category_id, "rule")` on first match, or `(None, "none")`.
 
@@ -770,25 +807,32 @@ Located in `.github/workflows/docker.yml`.
 
 | Property | Value |
 |---|---|
-| Trigger | Push to `main` / `develop` + workflow_dispatch (manual) |
+| Trigger | Push to `main` (a release merge) or `develop` + workflow_dispatch (manual) |
 | Registry | GitHub Container Registry (GHCR) |
 | Image | `ghcr.io/davidp57/budgie` |
 
-**Steps:**
+**On a push to `main`:**
 
-1. Code checkout
-2. GHCR login via `docker/login-action@v3`
-3. Metadata extraction (tags: branch, semver, `latest`) via `docker/metadata-action@v5`
-4. Build & push via `docker/build-push-action@v6`
-5. Smoke test: starts the container and verifies `curl /api/health`
+1. Reads the version from `pyproject.toml`; if the tag `vX.Y.Z` already exists, stops: nothing to publish
+2. Checks that the first line of `RELEASE_NOTES.md` is `# Budgie — X.Y.Z`
+3. Builds and pushes the image tagged `latest` and `X.Y.Z`
+4. Smoke test: starts the container and verifies `curl /api/health`
+5. Creates the tag `vX.Y.Z` and the GitHub release with `RELEASE_NOTES.md` (a pre-release while the version is `0.x`)
 
-### Triggering a Build
+**On a push to `develop`** (any merge), it builds, smoke-tests and pushes `develop-latest` and `develop-<short sha>` (to roll back to a given merge), without tag nor release.
+
+**Run by hand** on a branch, it only builds and pushes `<branch>-latest` (`latest` for `main`), without tag nor release.
+
+Runs of one branch are queued in push order, so a later merge is never overwritten by an earlier run that finishes last.
+
+### Releasing
+
+Releases follow the `/release` skill (`.claude/skills/release/SKILL.md`): version in `pyproject.toml`, `CHANGELOG.md` and `RELEASE_NOTES.md` on a `chore/RELEASE-X.Y.Z` branch merged into `develop`, then a `develop` → `main` pull request merged with a merge commit, which publishes.
+`tests/test_changelog.py` checks that `[Unreleased]` is open, that the version has its changelog entry and that the release notes are about it.
 
 ```bash
-# Push to main or develop → automatic build
-git push origin main
-
-# Or manually: Actions → docker → Run workflow
+# Rebuild the develop image by hand (Actions → CI-Docker → Run workflow → branch develop)
+gh workflow run docker.yml --ref develop
 ```
 
 ---
@@ -839,7 +883,7 @@ The container exposes port **8000** internally; `docker-compose.yml` maps it to 
 
 ### Synology Deployment
 
-See the [User Guide — Docker Deployment section](user-guide.md#14-docker-deployment) for full instructions (SSH, Portainer, HTTPS reverse proxy).
+See the [User Guide — Docker Deployment section](user-guide.md#15-docker-deployment) for full instructions (SSH, Portainer, HTTPS reverse proxy).
 
 ---
 
@@ -850,7 +894,7 @@ All settings loaded by `budgie/config.py` (Pydantic `BaseSettings`) from environ
 | Variable | Default | Description |
 |---|---|---|
 | `DATABASE_URL` | `sqlite+aiosqlite:///data/budgie.db` | SQLAlchemy async DB URL |
-| `SECRET_KEY` | `change-me-in-production` | JWT HMAC signing key — **must change** |
+| `SECRET_KEY` | *(placeholder, rejected)* | JWT HMAC signing key — startup fails unless it is set to ≥ 32 characters (`check_secret_key`) |
 | `ALGORITHM` | `HS256` | JWT algorithm |
 | `ACCESS_TOKEN_EXPIRE_MINUTES` | `1440` | Token lifetime (24 h) |
 | `UPLOAD_DIR` | `data/uploads` | Temp directory for uploaded files |
@@ -912,7 +956,7 @@ All settings loaded by `budgie/config.py` (Pydantic `BaseSettings`) from environ
 | Key derivation | **Argon2id** | time_cost=3, memory_cost=64 MiB, parallelism=4, 256-bit output |
 | Key verification | **Challenge blob** | AES-GCM encryption of random 32-byte salt; GCM tag validates the key |
 | Authentication | **WebAuthn (Passkeys)** | `py_webauthn` backend, `navigator.credentials` browser API |
-| PIN fallback | **PBKDF2-HMAC-SHA256** | 100k iterations, device-specific salt, wraps encryption key in `localStorage` (requires HTTPS) |
+| Passkey unlock | **WebAuthn PRF** | PRF output used as an AES-256-GCM key to wrap the passphrase in `localStorage` (requires HTTPS) |
 | PDF recovery | **fpdf2** | One-time PDF with passphrase + QR code |
 
 ### Architecture
@@ -921,17 +965,16 @@ All settings loaded by `budgie/config.py` (Pydantic `BaseSettings`) from environ
 ┌────────────────────────────────────────────────────────────┐
 │                        CLIENT                              │
 │                                                            │
-│  ┌──────────────┐   ┌──────────────┐   ┌───────────────┐  │
-│  │   Passkey     │   │   PIN + LS   │   │  Passphrase   │  │
-│  │  (biometric)  │   │  (fallback)  │   │  (initial /   │  │
-│  │              │   │              │   │   recovery)   │  │
-│  └──────┬───────┘   └──────┬───────┘   └──────┬────────┘  │
-│         │                  │                   │           │
-│         ▼                  ▼                   ▼           │
-│     Unlock local       Decrypt local      Argon2id        │
-│     encrypted key      encrypted key      derive key      │
-│         │                  │                   │           │
-│         └──────────────────┴───────────────────┘           │
+│  ┌──────────────────────┐        ┌──────────────────────┐  │
+│  │  Passkey (PRF)       │        │  Passphrase          │  │
+│  │  (daily use)         │        │  (initial / recovery)│  │
+│  └──────────┬───────────┘        └──────────┬───────────┘  │
+│             │                               │              │
+│             ▼                               ▼              │
+│     Unwrap locally stored             Typed by the user    │
+│     passphrase (PRF key)                                   │
+│             │                               │              │
+│             └───────────────┬───────────────┘              │
 │                            │                               │
 │                  encryption_key (bytes)                     │
 │                            │                               │
@@ -991,18 +1034,17 @@ All settings loaded by `budgie/config.py` (Pydantic `BaseSettings`) from environ
 | `budgie/api/webauthn.py` | WebAuthn registration & login endpoints |
 | `budgie/models/webauthn.py` | `WebAuthnCredential` ORM model |
 | `budgie/schemas/webauthn.py` | WebAuthn Pydantic schemas |
-| `frontend/src/composables/usePinStorage.ts` | PIN-based key wrapping, localStorage key storage |
+| `frontend/src/composables/usePrfStorage.ts` | Passphrase wrapping with the passkey PRF output |
 | `frontend/src/composables/useWebAuthn.ts` | `navigator.credentials` wrapper |
 
 ### Encryption Flow
 
 1. **Registration**: user sets username + password + passphrase → Argon2id derives encryption key → challenge blob created → PDF recovery document generated.
-2. **Daily login (Passkey)**: biometric authentication → obtains JWT → encryption key then unlocked via PIN or passphrase on the unlock screen.
-3. **Daily login (PIN)**: PIN entered → PBKDF2 derives wrapping key → decrypts encryption key from `localStorage` → key sent to server.
-4. **Fallback login (passphrase)**: user enters passphrase → Argon2id re-derives key → key sent to server.
-5. **Data access**: service layer decrypts data in RAM using the session key → serves plaintext via API → client renders normally.
-6. **Data write**: service layer encrypts each field with unique nonce → stores base64 blob in SQLite.
-7. **Logout / token expiry**: key purged from in-memory store.
+2. **Daily login (Passkey)**: biometric authentication → obtains JWT → the PRF output unwraps the locally stored passphrase, otherwise the passphrase is typed on the unlock screen.
+3. **Fallback login (passphrase)**: user enters passphrase → Argon2id re-derives key → key sent to server.
+4. **Data access**: service layer decrypts data in RAM using the session key → serves plaintext via API → client renders normally.
+5. **Data write**: service layer encrypts each field with unique nonce → stores base64 blob in SQLite.
+6. **Logout / token expiry**: key purged from in-memory store.
 
 ### Migration of Existing Accounts
 
@@ -1041,7 +1083,7 @@ was set by an older server that never ran the actual field encryption, and trans
 trigger the migration at the next unlock.
 
 #### Passkeys are optional
-Passkeys are never required. A migrated user can always authenticate with password + passphrase. Passkeys and PIN are convenience layers only.
+Passkeys are never required. A migrated user can always authenticate with password + passphrase. Passkeys are a convenience layer only.
 
 ### Security Mitigations
 
@@ -1049,7 +1091,7 @@ Passkeys are never required. A migrated user can always authenticate with passwo
 |---|---|
 | Key interception in transit | HTTPS mandatory (TLS 1.2+) |
 | Key on disk | Never written to disk — RAM only, purged on logout/restart |
-| Brute-force PIN | 5 failed attempts → local key purge |
+| Copy of the browser profile | The locally stored passphrase is wrapped by a key that never leaves the authenticator (PRF); the former 4–6 digit PIN option was removed because a PIN that short can be brute-forced offline |
 | Server memory dump | Key held only during active session; `mlock` recommended for production |
 | Database theft | All data is AES-256-GCM encrypted — useless without key |
 | Lost passphrase | Data irrecoverable by design — PDF recovery document mitigates |

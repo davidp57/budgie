@@ -1,6 +1,6 @@
 [project]
 name = "budgie"
-version = "0.9.1"
+version = "0.10.0"
 description = "Personal household budget management web application"
 authors = [
     {name = "David"}
@@ -23,7 +23,8 @@ dependencies = [
     "quiffen (>=4.0.1,<5.0.0) ; python_version < \"3.14\"",
     "argon2-cffi (>=23.1.0,<24.0.0)",
     "webauthn (>=2.7.1,<3.0.0)",
-    "slowapi (>=0.1.9) ; python_version >= \"3.12\" and python_version < \"4.0\""
+    "slowapi (>=0.1.9) ; python_version >= \"3.12\" and python_version < \"4.0\"",
+    "google-re2 (>=1.1,<2.0) ; python_version >= \"3.12\" and python_version < \"4.0\""
 ]
 
 
@@ -99,6 +100,7 @@ module = [
     "bcrypt.*",
     "openpyxl",
     "openpyxl.*",
+    "re2",
 ]
 ignore_missing_imports = true
 follow_imports = "skip"

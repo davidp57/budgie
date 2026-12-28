@@ -16,11 +16,12 @@
 10. [The Budget (Envelopes)](#10-the-budget-envelopes)
 11. [Virtual Transactions (Forecasts)](#11-virtual-transactions-forecasts)
 12. [Quick Expense](#12-quick-expense)
-13. [Theme & Mobile Installation (PWA)](#13-theme--mobile-installation-pwa)
-14. [Docker Deployment](#14-docker-deployment)
-15. [Backups & Updates](#15-backups--updates)
-16. [FAQ / Troubleshooting](#16-faq--troubleshooting)
-17. [Security & Encryption](#17-security--encryption)
+13. [Subscriptions](#13-subscriptions)
+14. [Theme & Mobile Installation (PWA)](#14-theme--mobile-installation-pwa)
+15. [Docker Deployment](#15-docker-deployment)
+16. [Backups & Updates](#16-backups--updates)
+17. [FAQ / Troubleshooting](#17-faq--troubleshooting)
+18. [Security & Encryption](#18-security--encryption)
 
 ---
 
@@ -38,6 +39,7 @@ It follows the **envelope budgeting** method: every centime of income is assigne
 | 🏷️ Auto-categorization | Based on payee history and custom rules |
 | 💰 Envelope budgeting | Envelopes with optional rollover of unspent balance |
 | 🔮 Virtual transactions | Plan future purchases and see their immediate budget impact |
+| 🔁 Subscriptions | Recurring payments found in your statements, monthly and yearly cost, cancellation follow-up |
 | ⚡ Quick Expense | Fast transaction entry with presets and geolocation suggestions |
 | 🌓 Dark / light theme | Automatic or manual toggle |
 | 📱 Mobile PWA | Add to home screen, full-screen experience |
@@ -104,7 +106,7 @@ All configuration is done via the `.env` file at the project root (copied from `
 
 | Variable | Default | Description |
 |---|---|---|
-| `SECRET_KEY` | `change-me-to-a-random-string` | **Required** — JWT signing key (see details below) |
+| `SECRET_KEY` | *(none)* | **Required** — JWT signing key; the server refuses to start without a valid one (see details below) |
 | `DATABASE_URL` | `sqlite+aiosqlite:///data/budgie.db` | SQLite database URL (set automatically in Docker) |
 | `CORS_ORIGINS` | `http://localhost:5173,...` | Allowed origins (see details below) |
 | `BUDGIE_PORT` | `8080` | External Docker container port |
@@ -115,8 +117,8 @@ All configuration is done via the `.env` file at the project root (copied from `
 This key is used to **sign and verify authentication tokens** (JWT). Every time a user logs in, the server creates a token signed with this key. If an attacker knows the key, they can forge valid tokens and access any account.
 
 **Rules:**
-- **Never** use the default value in production
 - Use a **random string of at least 32 characters** (64 hex characters recommended)
+- The server **refuses to start** if the key is missing, shorter than 32 characters, or still set to a placeholder value from the repository (`.env.example`, defaults) — the startup log tells you so
 - **Never share** the key or commit it to a repository
 - If you suspect the key has been compromised, **change it immediately** — all existing sessions will be invalidated (users must log in again)
 
@@ -170,7 +172,7 @@ CORS (Cross-Origin Resource Sharing) controls **which websites are allowed to ca
 | `PORT` | `8000` | Internal server port |
 | `DEBUG` | `false` | FastAPI debug mode |
 
-> ⚠️ **Important**: Always change `SECRET_KEY` before first production use. A weak key compromises JWT authentication.
+> ⚠️ **Important**: Set `SECRET_KEY` before the first start — the server will not start without a valid key.
 
 ---
 
@@ -195,18 +197,20 @@ CORS (Cross-Origin Resource Sharing) controls **which websites are allowed to ca
 
 Budgie's responsive interface adapts to the device:
 
-- **Mobile**: a **bottom dock** (5 icons) for quick access.
+- **Mobile**: a **bottom dock** (7 icons) for quick access.
 - **Desktop**: a **sidebar** on the left with labels.
 
-The navigation (AppNav) offers 5 sections:
+The navigation (AppNav) offers 7 sections, in the same order on both:
 
 | Icon | Page | Description |
 |---|---|---|
-| 🏠 | **Home** | Month summary: income, expenses, balance, previous/next month navigation |
+| 🏠 | **Accueil** (Home) | Month summary: income, expenses, balance, previous/next month navigation |
 | 💰 | **Budget** | Envelope view with inline budget editing |
-| ⚡ | **Quick Expense** | Fast transaction entry with presets |
-| 📋 | **Expenses** | Expenses with filters, sort, grouping, edit and monthly dashboard |
-| ⚙️ | **Settings** | Accounts, categories, envelopes, rules, import, theme |
+| 📋 | **Dépenses** (Expenses) | Expenses with filters, sort, grouping, edit and monthly dashboard |
+| 🔁 | **Abonnements** (Subscriptions) | Recurring payments and their cost; labelled **Abos** in the mobile dock |
+| ⇄ | **Pointage** (Reconciliation) | Checking transactions against the bank statement |
+| ⬆️ | **Importer** (Import) | Importing bank statements |
+| ⚙️ | **Réglages** (Settings) | Accounts, categories, envelopes, rules, theme |
 
 ### Home Page
 
@@ -329,7 +333,7 @@ Categorization works in two steps:
 
 In **Settings → Rules**:
 - **Field**: search in payee name or memo
-- **Type**: contains, exact match, or regular expression
+- **Type**: contains, exact match, or regular expression ([RE2 syntax](https://github.com/google/re2/wiki/Syntax): no look-around such as `(?!…)`, no backreferences; `\w` does not include accented letters)
 - **Category**: the category to assign
 - **Priority**: higher priority rules are evaluated first
 - **Amount range** *(optional)*: restrict the rule to transactions whose absolute amount falls between a minimum and/or maximum value
@@ -414,7 +418,85 @@ If you allow location access (requires HTTPS), Budgie queries nearby shops via O
 
 ---
 
-## 13. Theme & Mobile Installation (PWA)
+## 13. Subscriptions
+
+Budgie finds the payments that come back at regular intervals in your imported bank statements, to show what your subscriptions cost, where they come from, and follow their cancellations.
+
+Open it from the **Abos** entry of the bottom dock (on a phone), the **Abonnements** entry of the menu (on a computer), or the **Abonnements** card of the home page.
+The **Abonnements** page presents what you pay every month; the **Gérer** (manage) button opens the timeline where the payments found are classified.
+As long as nothing is classified, the home card leads straight to **Gérer**.
+
+### What Budgie finds
+
+- Imported debits sharing one bank label (dates and card numbers in the label do not count), with an amount stable within 10 %, coming back every month, quarter or year.
+- A monthly or quarterly payment needs at least three debits, a yearly one two; a series of fewer than four debits must repeat the exact same amount.
+- One label whose price changed stays **one service**, with its successive prices; two formulas billed at the same time by one merchant stay two services.
+- Only imported transactions count: a manually entered expense is never proposed.
+- The situation is the one of the **last imported statement**: a payment "runs" when it was debited less than one and a half of its period before the most recent imported debit. The page shows that date when it is in the past.
+
+### The presentation
+
+The **Abonnements** page lists the **running** recurring payments you kept: the confirmed subscriptions, and also those classified "not a subscription" (a savings transfer, an insurance), from the most to the least expensive per month.
+Ignored lines, cancelled or ended subscriptions and lines not classified yet are not shown: they stay in **Gérer**.
+
+- At the top, the monthly and yearly total of everything listed, and apart that of the subscriptions alone.
+- A banner recalls what is left to do in **Gérer** (lines **à confirmer**, to confirm; subscriptions **à vérifier**, to check); tapping it goes there.
+- Each line shows its name, its rhythm, since when it runs, its monthly cost (and its amount per quarter or per year when it is not monthly) and its tags.
+- Tapping a line unfolds it: its tags, its successive prices (the current one "depuis…", since, the earlier ones "de… à…", from… to…, with the number of debits) and the list of its debits, most recent first.
+
+### Tags
+
+Free tags (Phone, Savings, Streaming…) group your payments the way you want; a payment can carry several.
+
+- In an unfolded line, tapping a tag puts it on or takes it off; **Nouvelle étiquette** (new tag) then **Ajouter** (add) creates one and puts it on at once (typing the name of an existing tag, even with other capitals, puts that one on).
+- A tag no payment carries any more can be deleted with its **×**.
+- At the top of the page, one chip per tag shows its monthly subtotal; tapping it filters the list on that tag, and the totals follow the filter. Several chips add up (a payment is shown when it carries any of them); **Tout** (all) clears the filter.
+- Tag names are encrypted like your other labels.
+
+### Gérer: the total
+
+At the top of the **Gérer** page, the total of the running subscriptions per month and per year (a quarterly subscription counts for a third of its amount each month, a yearly one for a twelfth).
+It counts the payments found automatically from the start, with nothing to classify; those not confirmed are marked **à confirmer** (to confirm) in the list.
+Transfers and payments of 100 €/month or more (taxes, savings, insurance…) are left out.
+
+### Gérer: the timeline
+
+A two-year timeline: one line per service, from its first to its last debit, with its successive prices on the same line, sorted alphabetically (one service that moved to another label, like "Tesla Lu" and "Tesla Motors Lux", sits on the next line).
+A solid bar is a confirmed subscription, a light one a subscription found automatically, a grey one a stopped or cancelled payment.
+
+Each line carries its status (subscription, to confirm, not a subscription, cancelled on…, ignored), its alerts, and its corrections:
+
+| Button | Effect |
+|---|---|
+| **✓ Abonnement** | It is a subscription: it counts in the total |
+| **Pas un abonnement** (not a subscription) | The line moves to the **Pas des abonnements** section, out of the total |
+| **Résilié…** / **Annuler la résiliation** | Records or removes the cancellation date (typed as dd/mm/yyyy; the date proposed is the last debit); a cancelled subscription leaves the total |
+| **Renommer…** | Names the line |
+| **Accepter le nouveau prix** | After a price increase, takes the new amount as the reference |
+| **⋯** | Category, linked labels (**✕** detaches one), **Ignorer** (ignore), **Retirer le classement** (remove the classification) |
+
+Alerts report a subscription still debited after its cancellation, a subscription no longer debited (**terminé ?**, ended?), or a new price.
+A price increase is reported from its second debit at the new amount: a one-off purchase at the same merchant is not taken for one.
+
+Below the list, two folded sections, opened with a click:
+
+- **Pas des abonnements** (not subscriptions): what you marked so, and what Budgie deems probably not subscriptions (transfers, 100 €/month or more); **✓ Abonnement** brings a line back up;
+- **Ignorées** (ignored): what you dismissed, with **Reproposer** (propose again).
+
+### Labels that change
+
+- When the bank or the merchant renamed a debit, **relier à…** (link to…) joins the two lines: the more recent one absorbs the other, whose debits then count for it.
+- Budgie itself suggests the lines that follow each other at the **exact same amount** ("Probablement la suite de…"); it never suggests two different amounts, which are nearly always a coincidence.
+- **Relier** accepts the suggestion; **Non** refuses it, and it does not come back.
+
+### Starting over
+
+**Réinitialiser les classements…** at the bottom of the **Gérer** page erases, after confirmation, everything you classified (confirmed subscriptions, "not a subscription", ignored, linked labels, cancellations, tags, refused suggestions).
+Imported transactions are not touched: the page starts again from the detection alone.
+
+---
+
+## 14. Theme & Mobile Installation (PWA)
 
 ### Dark / Light Theme
 
@@ -428,7 +510,7 @@ On mobile (Android / iOS), open Budgie in your browser and use the **Add to Home
 
 ---
 
-## 14. Docker Deployment
+## 15. Docker Deployment
 
 ### Deployment on Synology NAS (SSH)
 
@@ -573,7 +655,7 @@ docker compose restart
 
 ---
 
-## 15. Backups & Updates
+## 16. Backups & Updates
 
 ### Automatic Backups
 
@@ -612,7 +694,7 @@ Database migrations run **automatically** on startup — no manual step needed.
 
 ---
 
-## 16. FAQ / Troubleshooting
+## 17. FAQ / Troubleshooting
 
 | Problem | Solution |
 |---|---|
@@ -647,7 +729,7 @@ docker exec budgie /bin/bash /app/scripts/backup.sh /app/data/backups
 
 ---
 
-## 17. Security & Encryption
+## 18. Security & Encryption
 
 ### What Is Encrypted?
 
@@ -673,17 +755,16 @@ When you create your Budgie account, you choose a **passphrase** (a memorable se
 
 ### Signing In
 
-Budgie offers three ways to authenticate, balancing security with convenience:
+Budgie offers two ways to unlock your encryption, balancing security with convenience:
 
 | Method | When to use | How it works |
 |---|---|---|
 | **Passkey (biometric)** | Daily use | Fingerprint or Face ID on your device → unlocks your encryption key stored locally |
-| **PIN** | Quick fallback | 4–6 digit PIN → decrypts your locally stored encryption key |
 | **Passphrase** | Initial setup, new device, recovery | You type the passphrase → the encryption key is re-derived |
 
-**PIN security**: after 5 failed PIN attempts, the locally stored encryption key is erased. You will need to re-enter your passphrase.
-
-> **PIN requires HTTPS** — the PIN uses the Web Crypto API (`crypto.subtle`) which is only available on secure origins (HTTPS or `localhost`). If the app is served over plain HTTP, the PIN option will not be offered.
+> **Passkey unlock requires HTTPS** and a browser supporting the WebAuthn PRF extension (Chrome, Safari; not Firefox yet). Elsewhere, you type your passphrase.
+>
+> Earlier versions offered a 4–6 digit PIN. It was removed: a PIN that short does not protect the passphrase stored on the device. Any PIN saved by an older version is erased automatically.
 
 ### Setting Up Passkeys
 
@@ -694,6 +775,8 @@ Budgie offers three ways to authenticate, balancing security with convenience:
 5. Done — next time, you can sign in with just your biometric
 
 You can register Passkeys on multiple devices (phone, tablet, laptop).
+
+**Unlocking with your passkey.** Once your account has a passkey, Budgie offers to unlock your encryption with it each time you type your passphrase on a device where this is not set up yet. Accept, and the passphrase is saved on that device, wrapped by a key only your passkey can produce. Choose **Don't ask again on this device** to stop the offer; you can still turn it on later in **Settings → Passkeys → Passkey unlock → Enable on this device**.
 
 ### Recovery Document (PDF)
 
@@ -711,7 +794,6 @@ At account creation, Budgie generates a **recovery PDF** containing:
 | Scenario | Outcome |
 |---|---|
 | I change my phone | Register a new Passkey on the new device. Use passphrase to log in the first time. |
-| I forget my PIN | Re-enter your passphrase. You can set a new PIN afterward. |
 | I forget my passphrase but have the PDF | Use the passphrase from the printed PDF to recover access. |
 | I forget my passphrase AND lose the PDF | **Data is permanently lost.** This is the security trade-off: no admin back door. |
 | My NAS is stolen | Thief has encrypted blobs — useless without your passphrase. |

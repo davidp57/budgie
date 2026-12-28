@@ -11,6 +11,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.10.0] - 2026-12-28
+
+### Added
+
+- **Passkey unlock offered after a passphrase unlock** — when the account has a passkey and the device has no passkey unlock yet, Budgie now offers to set it up right after the passphrase is typed (it was only set up when logging in with a passkey); the offer can be declined per device, and **Settings → Passkeys → Passkey unlock → Enable on this device** turns it on at any time
+- **Subscriptions** — Budgie finds the payments that come back every month, quarter or year in the imported bank statements and proposes them; each proposal is classified as a subscription, another recurring payment (taxes, savings, insurance) or ignored. The new **Subscriptions** page (home card on a phone, menu entry on a computer) shows the monthly and yearly cost of the active subscriptions, takes cancellation dates, and lists what needs a look: a debit after a cancellation, a subscription no longer debited, a price change (database migration `b5c6d7e8f9a0`)
+- **Subscriptions: date filter and merges** — the proposals to classify can be narrowed to those last debited within 3 months, 6 months, 1 year or 2 years, to work through a long history piece by piece; when the bank or the merchant renamed a debit, **Same as…** attaches a proposal to a payment already classified and **Merge with…** makes one classified payment absorb another; merged labels are listed under the payment and can be detached (database migration `c6d7e8f9a0b1`)
+- **Subscriptions: answer first, timeline, reset** — the page now opens on the running subscriptions and their monthly total, detected without classifying anything first (transfers and payments of 100 €/month or more are set aside as probably not subscriptions); classifying becomes a correction (confirm, not a subscription, cancelled, rename). A **History** tab shows one line per service over two years, sorted by name so that a renamed debit sits next to its former label, successive prices on the same line, links two lines when a debit was renamed, and suggests the lines that follow each other at the exact same amount. The situation is the one of the last imported statement. **Reset classifications** erases every classification and keeps the transactions. The date filter on proposals to classify is gone, replaced by the timeline
+- **Subscriptions: the timeline is the main view** — the **History** tab opens by default and every correction of the "now" tab can be made from a timeline line (status badge, alerts, and a menu: confirm, not a subscription, cancelled or undo, rename, category, accept a new price, linked labels, ignore, propose again, remove the classification); ignored lines stay on the timeline, faded
+- **Subscriptions: one page** — the "now" tab is gone: the page is the total and the timeline. Lines marked "not a subscription" (and those probably not, like transfers) move to a folded **Not subscriptions** section, ignored lines to a folded **Ignored** one; the usual corrections (confirm, not a subscription, cancelled or undo, rename) are visible buttons on each line, renaming works on every line; a link suggestion can be refused (**No**) and does not come back (database migration `d7e8f9a0b1c2`)
+- **Subscriptions: presentation page and tags** — the **Subscriptions** page now presents what runs: the payments kept (subscriptions and "not a subscription" ones, neither ignored, cancelled nor ended), the monthly and yearly total with the subscriptions apart, each line unfolding on its successive prices and its debits. Free tags (Phone, Savings…) are put on, taken off and created from a line; tag chips filter the list, each with its monthly subtotal, and the totals follow the filter. The timeline moves behind a **Gérer** (manage) button, unchanged; a reset also forgets the tags; the menu and dock entry stays lit on **Gérer** (database migration `e8f9a0b1c2d3`)
+
+### Removed
+
+- **PIN unlock** — the 4–6 digit PIN option that kept the encryption passphrase on the device is removed: a PIN that short cannot protect it. Passkey unlock (PRF) remains; elsewhere the passphrase is typed. A PIN saved by an earlier version is erased from the browser on the next visit
+
+### Changed
+
+- **Release publishing** — merging a new version into `main` now builds and pushes the Docker image (`latest` and `X.Y.Z`), creates the `vX.Y.Z` tag and the GitHub release from `RELEASE_NOTES.md`; tags are no longer pushed by hand. Every merge into `develop` builds and pushes `develop-latest` and `develop-<short sha>`
+- **Default branch is `develop`** — planned work is tracked as GitHub issues (lots and tickets, overview in #43); `AGENTS.md` holds the instructions for coding agents
+- **`SECRET_KEY` is now mandatory** — the server refuses to start when `SECRET_KEY` is missing, shorter than 32 characters, or still set to a placeholder shipped with the repository; set it in `.env` before upgrading (`openssl rand -hex 32`). Changing it signs every user out once
+- **Import deduplication per account** — a bank line already imported into one account no longer prevents importing the same line into another account (database migration `a3b4c5d6e7f8`)
+
+### Fixed
+
+- **Ownership of referenced objects** — categories, envelopes and payees referenced by categorization rules, payees and transactions must belong to the current user (otherwise `404`); assigning categories to an envelope no longer detaches categories the user does not own; names resolved in the reconciliation view are restricted to the user's own categories and envelopes. A record that already points at another user's object must have that reference changed or cleared before it can be edited
+- **Category rule updates validated** — updating a rule now applies the same regex checks as creating one, on the rule as it will be stored (so a stored rule with an invalid regex must get a valid pattern on its next edit); such a rule is skipped instead of failing the whole request
+- **Regex rules matched in linear time** — regular expressions of categorization rules now run on RE2, which matches in linear time however the pattern is written, instead of Python's `re`. Look-around (`(?!…)`), backreferences, `\Z` and very large repetitions are refused; a stored rule that uses them is skipped, with a warning in the server log, until its pattern is rewritten. `\d`, `\w`, `\s` and `\b` no longer know accented letters: write `[a-zà-ÿ]` instead of `\w` where it matters
+- **Subscriptions: cancellation date** — "Cancelled…" now proposes the date of the last detected debit instead of today, typed and shown as dd/mm/yyyy (a native date field followed the browser's language, mm/dd/yyyy in an English browser); a date that does not exist is refused with a message
+- **Subscriptions on a phone** — the Subscriptions page now has its own **Abos** entry in the mobile bottom dock (seven entries); it was only reachable from a home page card on a phone
+
+---
+
 ## [0.9.1] - 2026-04-03
 
 ### Fixed

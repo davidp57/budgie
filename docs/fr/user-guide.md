@@ -16,11 +16,12 @@
 10. [Le budget (enveloppes)](#10-le-budget-enveloppes)
 11. [Transactions virtuelles (prévisions)](#11-transactions-virtuelles-prévisions)
 12. [Dépense rapide (QuickExpense)](#12-dépense-rapide-quickexpense)
-13. [Thème et installation mobile (PWA)](#13-thème-et-installation-mobile-pwa)
-14. [Déploiement Docker](#14-déploiement-docker)
-15. [Sauvegardes et mises à jour](#15-sauvegardes-et-mises-à-jour)
-16. [FAQ / Dépannage](#16-faq--dépannage)
-17. [Sécurité & Chiffrement](#17-sécurité--chiffrement)
+13. [Abonnements](#13-abonnements)
+14. [Thème et installation mobile (PWA)](#14-thème-et-installation-mobile-pwa)
+15. [Déploiement Docker](#15-déploiement-docker)
+16. [Sauvegardes et mises à jour](#16-sauvegardes-et-mises-à-jour)
+17. [FAQ / Dépannage](#17-faq--dépannage)
+18. [Sécurité & Chiffrement](#18-sécurité--chiffrement)
 
 ---
 
@@ -39,6 +40,7 @@ Elle suit la méthode du **budget par enveloppes** : chaque centime de revenu es
 | 💰 Budget par enveloppes | Enveloppes avec report optionnel du solde non dépensé |
 | 🔮 Transactions virtuelles | Planifiez des achats futurs et voyez leur impact immédiat |
 | ⚡ Dépense rapide | Saisie rapide avec préréglages et suggestions par géolocalisation |
+| 🔁 Abonnements | Repérage des paiements récurrents, coût mensuel et annuel, suivi des résiliations |
 | 🌓 Thème sombre / clair | Bascule auto ou manuelle |
 | 📱 PWA mobile | Ajout à l'écran d'accueil, plein écran |
 | 🐳 Self-hosted | Docker / Docker Compose, idéal pour NAS Synology |
@@ -104,7 +106,7 @@ Toute la configuration se fait via le fichier `.env` à la racine du projet (cop
 
 | Variable | Défaut | Description |
 |---|---|---|
-| `SECRET_KEY` | `change-me-to-a-random-string` | **Obligatoire** — Clé de signature JWT (voir détails ci-dessous) |
+| `SECRET_KEY` | *(aucune)* | **Obligatoire** — Clé de signature JWT ; le serveur refuse de démarrer sans clé valide (voir détails ci-dessous) |
 | `DATABASE_URL` | `sqlite+aiosqlite:///data/budgie.db` | URL de la base SQLite (en Docker, défini automatiquement) |
 | `CORS_ORIGINS` | `http://localhost:5173,...` | Origines autorisées (voir détails ci-dessous) |
 | `BUDGIE_PORT` | `8080` | Port externe du conteneur Docker |
@@ -115,8 +117,8 @@ Toute la configuration se fait via le fichier `.env` à la racine du projet (cop
 Cette clé est utilisée pour **signer et vérifier les tokens d'authentification** (JWT). À chaque connexion, le serveur crée un token signé avec cette clé. Si un attaquant connaît la clé, il peut forger des tokens valides et accéder à n'importe quel compte.
 
 **Règles :**
-- **Ne jamais** utiliser la valeur par défaut en production
 - Utiliser une **chaîne aléatoire d'au moins 32 caractères** (64 caractères hexadécimaux recommandés)
+- Le serveur **refuse de démarrer** si la clé est absente, fait moins de 32 caractères ou reprend une valeur d'exemple du dépôt (`.env.example`, valeurs par défaut) — le journal de démarrage l'indique
 - **Ne jamais partager** la clé ni la commiter dans un dépôt
 - En cas de suspicion de compromission, **changez-la immédiatement** — toutes les sessions en cours seront invalidées (les utilisateurs devront se reconnecter)
 
@@ -170,7 +172,7 @@ CORS (Cross-Origin Resource Sharing) contrôle **quels sites web sont autorisés
 | `PORT` | `8000` | Port interne du serveur |
 | `DEBUG` | `false` | Mode debug FastAPI |
 
-> ⚠️ **Important** : Changez toujours `SECRET_KEY` avant la première utilisation en production. Une clé faible compromet l'authentification JWT.
+> ⚠️ **Important** : Définissez `SECRET_KEY` avant le premier démarrage — le serveur ne démarre pas sans clé valide.
 
 ---
 
@@ -195,18 +197,20 @@ CORS (Cross-Origin Resource Sharing) contrôle **quels sites web sont autorisés
 
 L'interface responsive de Budgie s'adapte à l'appareil :
 
-- **Mobile** : un **dock en bas** (5 icônes) pour un accès rapide.
+- **Mobile** : un **dock en bas** (7 icônes) pour un accès rapide.
 - **Desktop** : une **barre latérale** à gauche avec des libellés.
 
-La navigation (AppNav) propose 5 sections :
+La navigation (AppNav) propose 7 sections, dans le même ordre sur les deux :
 
 | Icône | Page | Description |
 |---|---|---|
 | 🏠 | **Accueil** | Résumé du mois : revenus, dépenses, solde, mois précédent/suivant |
 | 💰 | **Budget** | Vue des enveloppes avec édition inline du budget alloué |
-| ⚡ | **Dépense rapide** | Saisie rapide d'une transaction avec préréglages |
 | 📋 | **Dépenses** | Vue des dépenses avec filtres, tri, regroupement, édition et dashboard mensuel |
-| ⚙️ | **Paramètres** | Comptes, catégories, enveloppes, règles, import, thème |
+| 🔁 | **Abonnements** | Paiements récurrents et leur coût ; libellé **Abos** dans le dock mobile |
+| ⇄ | **Pointage** | Rapprochement des transactions avec le relevé bancaire |
+| ⬆️ | **Importer** | Import des relevés bancaires |
+| ⚙️ | **Réglages** | Comptes, catégories, enveloppes, règles, thème |
 
 ### Page Accueil
 
@@ -329,7 +333,7 @@ La catégorisation fonctionne en deux étapes :
 
 Dans **Paramètres → Règles** :
 - **Champ** : rechercher dans le nom du bénéficiaire ou le mémo
-- **Type** : contient, correspondance exacte, ou expression régulière
+- **Type** : contient, correspondance exacte, ou expression régulière ([syntaxe RE2](https://github.com/google/re2/wiki/Syntax) : pas d'assertions comme `(?!…)`, pas de références arrière ; `\w` ne comprend pas les lettres accentuées)
 - **Catégorie** : la catégorie à affecter
 - **Priorité** : les règles à haute priorité sont évaluées en premier
 - **Plage de montant** *(optionnel)* : limiter la règle aux transactions dont le montant absolu est compris entre un minimum et/ou un maximum (en centimes ou en euros selon l'affichage)
@@ -412,7 +416,85 @@ Si vous autorisez l'accès à votre position (nécessite HTTPS), Budgie interrog
 
 ---
 
-## 13. Thème et installation mobile (PWA)
+## 13. Abonnements
+
+Budgie repère dans tes relevés importés les paiements qui reviennent à intervalle régulier, pour montrer ce que coûtent tes abonnements, d'où ils viennent, et suivre leurs résiliations.
+
+On y accède par l'entrée **Abos** du dock en bas (sur téléphone), par l'entrée **Abonnements** du menu (sur ordinateur), ou par la carte **Abonnements** de la page d'accueil.
+La page **Abonnements** présente ce que tu paies chaque mois ; le bouton **Gérer** ouvre la frise où l'on classe les paiements repérés.
+Tant que rien n'est classé, la carte de l'accueil mène directement à **Gérer**.
+
+### Ce que Budgie repère
+
+- Les débits importés d'un même libellé bancaire (les dates et numéros de carte du libellé ne comptent pas), d'un montant stable à 10 % près, qui reviennent chaque mois, chaque trimestre ou chaque année.
+- Il faut au moins trois prélèvements pour un rythme mensuel ou trimestriel, deux pour un rythme annuel ; une série de moins de quatre prélèvements doit répéter exactement le même montant.
+- Un même libellé dont le prix a changé reste **un seul service**, avec ses tarifs successifs ; deux formules prélevées en même temps chez un même commerçant restent deux services.
+- Seules les transactions importées comptent : une dépense saisie à la main n'est jamais proposée.
+- La situation est celle du **dernier relevé importé** : un paiement « tourne » s'il a été prélevé moins d'une fois et demie son rythme avant le dernier prélèvement importé. La page indique cette date quand elle est passée.
+
+### La présentation
+
+La page **Abonnements** liste les paiements récurrents **en cours** que tu as gardés : les abonnements confirmés, et aussi ceux classés « pas un abonnement » (un virement d'épargne, une assurance), du plus cher au moins cher par mois.
+Les lignes ignorées, les abonnements résiliés ou terminés et les lignes pas encore classées n'y figurent pas : ils restent dans **Gérer**.
+
+- En tête, le total mensuel et annuel de tout ce qui est listé, et à part celui des seuls abonnements.
+- Un bandeau rappelle ce qui reste à faire dans **Gérer** (lignes **à confirmer**, abonnements **à vérifier**) ; un appui dessus y mène.
+- Chaque ligne montre son nom, son rythme, depuis quand il tourne, son coût mensuel (et son montant par trimestre ou par an quand il n'est pas mensuel) et ses étiquettes.
+- Un appui sur une ligne la déplie : ses étiquettes, ses tarifs successifs (le tarif actuel « depuis… », les précédents « de… à… », avec le nombre de prélèvements) et la liste de ses prélèvements, du plus récent au plus ancien.
+
+### Les étiquettes
+
+Des étiquettes libres (Téléphone, Épargne, Streaming…) regroupent tes paiements comme tu l'entends ; un paiement peut en porter plusieurs.
+
+- Dans une ligne dépliée, un appui sur une étiquette la pose ou la retire ; **Nouvelle étiquette** puis **Ajouter** en crée une et la pose aussitôt (taper le nom d'une étiquette existante, même avec d'autres majuscules, pose celle-ci).
+- Une étiquette qu'aucun paiement ne porte plus peut être supprimée avec sa **×**.
+- En tête de page, une pastille par étiquette affiche son sous-total mensuel ; un appui filtre la liste sur cette étiquette, et les totaux suivent le filtre. Plusieurs pastilles se cumulent (un paiement est montré s'il porte l'une d'elles) ; **Tout** retire le filtre.
+- Les noms d'étiquettes sont chiffrés comme tes autres libellés.
+
+### Gérer : le total
+
+En haut de la page **Gérer**, le total des abonnements en cours ramené au mois et à l'année (un abonnement trimestriel compte pour un tiers de son montant chaque mois, un annuel pour un douzième).
+Il compte d'emblée les paiements repérés automatiquement, sans rien avoir à classer ; ceux qui n'ont pas été confirmés portent **à confirmer** dans la liste.
+Les virements et les paiements de 100 €/mois ou plus (impôts, épargne, assurance…) n'y entrent pas.
+
+### Gérer : la frise
+
+Une frise sur deux ans : une ligne par service, de son premier à son dernier prélèvement, ses tarifs successifs sur la même ligne, classées par ordre alphabétique (un même service passé sous un autre libellé, comme « Tesla Lu » et « Tesla Motors Lux », se retrouve sur la ligne voisine).
+Une barre pleine est un abonnement confirmé, une barre claire un abonnement repéré automatiquement, une barre grise un paiement arrêté ou résilié.
+
+Chaque ligne porte son statut (abonnement, à confirmer, pas un abonnement, résilié le…, ignoré), ses alertes, et ses corrections :
+
+| Bouton | Effet |
+|---|---|
+| **✓ Abonnement** | C'est un abonnement : il compte dans le total |
+| **Pas un abonnement** | La ligne passe dans la sous-liste **Pas des abonnements**, hors du total |
+| **Résilié…** / **Annuler la résiliation** | Enregistre ou retire la date de résiliation (saisie au format jj/mm/aaaa ; la date proposée est celle du dernier prélèvement) ; un abonnement résilié sort du total |
+| **Renommer…** | Donne un nom à la ligne |
+| **Accepter le nouveau prix** | Après une hausse, prend le nouveau montant comme référence |
+| **⋯** | Catégorie, libellés reliés (avec **✕** pour en détacher un), **Ignorer**, **Retirer le classement** |
+
+Les alertes signalent un abonnement encore prélevé après sa résiliation, un abonnement qui n'est plus prélevé (**terminé ?**), ou un nouveau prix.
+Une hausse n'est signalée qu'à son deuxième prélèvement au nouveau montant : un achat ponctuel chez le même commerçant n'est pas pris pour une hausse.
+
+Sous la liste, deux sous-listes repliées, qui se déplient d'un clic :
+
+- **Pas des abonnements** : ce que tu as marqué ainsi, et ce que Budgie juge probablement hors abonnements (virements, 100 €/mois ou plus) ; **✓ Abonnement** fait remonter une ligne ;
+- **Ignorées** : ce que tu as écarté, avec **Reproposer**.
+
+### Libellés qui changent
+
+- Quand la banque ou le commerçant a renommé un prélèvement, **relier à…** réunit les deux lignes : la plus récente absorbe l'autre, et ses prélèvements comptent pour elle.
+- Budgie suggère lui-même les lignes qui se suivent au **même montant exact** (« Probablement la suite de… ») ; il ne suggère jamais deux montants différents, car c'est presque toujours une coïncidence.
+- **Relier** accepte la suggestion ; **Non** la refuse, et elle ne revient plus.
+
+### Repartir de zéro
+
+**Réinitialiser les classements…**, en bas de la page **Gérer**, efface après confirmation tout ce que tu as classé (abonnements confirmés, « pas un abonnement », ignorés, libellés reliés, résiliations, étiquettes, suggestions refusées).
+Les transactions importées ne sont pas touchées : la page repart de la détection seule.
+
+---
+
+## 14. Thème et installation mobile (PWA)
 
 ### Thème sombre / clair
 
@@ -426,7 +508,7 @@ Sur mobile (Android / iOS), ouvrez Budgie dans votre navigateur et utilisez **Aj
 
 ---
 
-## 14. Déploiement Docker
+## 15. Déploiement Docker
 
 ### Déploiement sur Synology NAS (SSH)
 
@@ -571,7 +653,7 @@ docker compose restart
 
 ---
 
-## 15. Sauvegardes et mises à jour
+## 16. Sauvegardes et mises à jour
 
 ### Sauvegardes automatiques
 
@@ -610,7 +692,7 @@ Les migrations de base de données s'exécutent **automatiquement** au démarrag
 
 ---
 
-## 16. FAQ / Dépannage
+## 17. FAQ / Dépannage
 
 | Problème | Solution |
 |---|---|
@@ -645,7 +727,7 @@ docker exec budgie /bin/bash /app/scripts/backup.sh /app/data/backups
 
 ---
 
-## 17. Sécurité & Chiffrement
+## 18. Sécurité & Chiffrement
 
 ### Qu'est-ce qui est chiffré ?
 
@@ -671,17 +753,16 @@ Lors de la création de votre compte Budgie, vous choisissez une **passphrase** 
 
 ### Connexion
 
-Budgie propose trois méthodes d'authentification, équilibrant sécurité et confort :
+Budgie propose deux méthodes pour déverrouiller le chiffrement, équilibrant sécurité et confort :
 
 | Méthode | Quand l'utiliser | Fonctionnement |
 |---|---|---|
 | **Passkey (biométrie)** | Usage quotidien | Empreinte digitale ou Face ID sur votre appareil → déverrouille la clé stockée localement |
-| **PIN** | Accès rapide de secours | PIN à 4–6 chiffres → déchiffre la clé stockée localement |
 | **Passphrase** | Configuration initiale, nouvel appareil, récupération | Vous saisissez la passphrase → la clé est redérivée |
 
-**Sécurité du PIN** : après 5 tentatives échouées, la clé stockée localement est effacée. Vous devrez ressaisir votre passphrase.
-
-> **Le PIN nécessite HTTPS** — le PIN utilise l'API Web Crypto (`crypto.subtle`) qui n'est disponible que sur des origines sécurisées (HTTPS ou `localhost`). Si l'application est servie en HTTP simple, le PIN ne sera pas proposé.
+> **Le déverrouillage par passkey nécessite HTTPS** et un navigateur qui gère l'extension WebAuthn PRF (Chrome, Safari ; pas encore Firefox). Ailleurs, vous saisissez votre passphrase.
+>
+> Les versions précédentes proposaient un PIN à 4–6 chiffres. Il a été retiré : un PIN aussi court ne protège pas la passphrase stockée sur l'appareil. Un PIN enregistré par une ancienne version est effacé automatiquement.
 
 ### Configurer les Passkeys
 
@@ -692,6 +773,8 @@ Budgie propose trois méthodes d'authentification, équilibrant sécurité et co
 5. C'est fait — la prochaine fois, vous pourrez vous connecter avec votre biométrie
 
 Vous pouvez enregistrer des Passkeys sur plusieurs appareils (téléphone, tablette, ordinateur).
+
+**Déverrouiller avec votre passkey.** Une fois qu'une passkey est enregistrée sur votre compte, Budgie vous propose de déverrouiller le chiffrement avec elle chaque fois que vous saisissez votre passphrase sur un appareil où ce n'est pas encore configuré. Si vous acceptez, la passphrase est enregistrée sur cet appareil, chiffrée par une clé que seule votre passkey sait produire. **Don't ask again on this device** arrête la proposition ; vous pourrez toujours l'activer plus tard dans **Paramètres → Passkeys → Passkey unlock → Enable on this device**.
 
 ### Document de récupération (PDF)
 
@@ -709,7 +792,6 @@ Vous pouvez enregistrer des Passkeys sur plusieurs appareils (téléphone, table
 | Scénario | Résultat |
 |---|---|
 | Je change de téléphone | Enregistrez une nouvelle Passkey. Utilisez la passphrase pour la première connexion. |
-| J'oublie mon PIN | Ressaisissez votre passphrase. Vous pourrez définir un nouveau PIN ensuite. |
 | J'oublie ma passphrase mais j'ai le PDF | Utilisez la passphrase du PDF imprimé pour récupérer l'accès. |
 | J'oublie ma passphrase ET je perds le PDF | **Données définitivement perdues.** C'est le compromis sécurité : pas de porte dérobée admin. |
 | Mon NAS est volé | Le voleur a des blobs chiffrés — inutilisables sans votre passphrase. |

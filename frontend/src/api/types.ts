@@ -356,6 +356,159 @@ export interface ClotureResponse {
   reconciled_count: number
 }
 
+// ── Recurring payments (subscriptions) ───────────────────────────
+
+export type RecurringPeriod = 'monthly' | 'quarterly' | 'yearly'
+export type RecurringKind = 'subscription' | 'other' | 'dismissed'
+export type RecurringStatus = 'active' | 'probably_ended' | 'cancelled'
+
+/** A recurring bank debit not classified yet. Amounts in positive centimes. */
+export interface RecurringCandidate {
+  key: string
+  label: string
+  amount: number
+  period: RecurringPeriod
+  monthly_cost: number
+  occurrences: number
+  first_date: string
+  last_date: string
+}
+
+/** A bank label merged into a classified payment (after a label change). */
+export interface RecurringAlias {
+  id: number
+  key: string
+  amount: number
+}
+
+/** A classified recurring payment and what the debits say about it. */
+export interface RecurringPayment {
+  id: number
+  key: string
+  name: string
+  kind: RecurringKind
+  period: RecurringPeriod
+  amount: number
+  current_amount: number
+  monthly_cost: number
+  category_id: number | null
+  cancelled_at: string | null
+  last_date: string | null
+  occurrences: number
+  status: RecurringStatus
+  price_changed: boolean
+  debits_after_cancellation: string[]
+  aliases: RecurringAlias[]
+}
+
+export interface RecurringOverview {
+  payments: RecurringPayment[]
+  monthly_total: number
+  yearly_total: number
+  attention_count: number
+}
+
+/** A stretch of time billed at one price. */
+export interface PriceSegment {
+  start: string
+  end: string
+  amount: number
+  count: number
+}
+
+/** Points at a service line: a classified payment, or a detected one. */
+export interface RecurringLineRef {
+  payment_id: number | null
+  key: string | null
+  amount: number | null
+  period: RecurringPeriod | null
+}
+
+/** One service as a person sees it, whatever its successive prices. */
+export interface RecurringLine {
+  id: string
+  ref: RecurringLineRef
+  payment: RecurringPayment | null
+  name: string
+  key: string
+  label: string | null
+  period: RecurringPeriod
+  amount: number
+  monthly_cost: number
+  first_date: string | null
+  last_date: string | null
+  running: boolean
+  likely_other: boolean
+  segments: PriceSegment[]
+}
+
+/** A free tag the user puts on recurring payments ("Téléphone", "Épargne"). */
+export interface RecurringTag {
+  id: number
+  name: string
+}
+
+/** One debit of a recurring payment. Amount in positive centimes. */
+export interface RecurringDebit {
+  date: string
+  amount: number
+}
+
+/** A recurring payment that runs now, as the presentation page shows it. */
+export interface RecurringSummaryItem {
+  id: number
+  name: string
+  kind: RecurringKind
+  period: RecurringPeriod
+  /** Amount of the most recent debit, in centimes. */
+  amount: number
+  monthly_cost: number
+  category_id: number | null
+  first_date: string
+  last_date: string
+  occurrences: number
+  tag_ids: number[]
+  /** Every debit, most recent first. */
+  debits: RecurringDebit[]
+  /** Stretches of one price, oldest first. */
+  segments: PriceSegment[]
+}
+
+/** What the user pays every month, and for what: the presentation page. */
+export interface RecurringSummary {
+  /** Date of the most recent imported debit: "running" is judged as of it. */
+  as_of: string
+  items: RecurringSummaryItem[]
+  tags: RecurringTag[]
+  subscriptions_monthly: number
+  subscriptions_yearly: number
+  monthly_total: number
+  yearly_total: number
+  /** Running lines not classified yet, to confirm in "Gérer". */
+  to_confirm_count: number
+  /** Classified subscriptions that need a look in "Gérer". */
+  attention_count: number
+}
+
+export interface RecurringLinkSuggestion {
+  earlier_id: string
+  later_id: string
+}
+
+/** Every service line, what runs now and what it costs. */
+export interface RecurringBoard {
+  /** Date of the most recent imported debit: "running" is judged as of it. */
+  as_of: string
+  lines: RecurringLine[]
+  monthly_total: number
+  yearly_total: number
+  estimated_count: number
+  attention_count: number
+  /** Link suggestions refused; a reset forgets them. */
+  refused_count: number
+  suggestions: RecurringLinkSuggestion[]
+}
+
 // ── Helpers ──────────────────────────────────────────────────────
 
 /** Format centimes to display string (e.g. 10050 → "100,50 €") */

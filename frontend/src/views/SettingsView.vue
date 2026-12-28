@@ -17,14 +17,12 @@ import { getPreferences, updatePreferences } from '@/api/users'
 import type { Account, CategoryGroupWithCategories } from '@/api/types'
 import { useAuthStore } from '@/stores/auth'
 import { useRouter } from 'vue-router'
-import { createPasskey, isWebAuthnSupported } from '@/composables/useWebAuthn'
-import { usePinStorage } from '@/composables/usePinStorage'
+import { createPasskey, getPasskey, isWebAuthnSupported } from '@/composables/useWebAuthn'
 import { usePrfStorage } from '@/composables/usePrfStorage'
 import { useTheme } from '@/composables/useTheme'
 
 const auth = useAuthStore()
 const router = useRouter()
-const pinStorage = usePinStorage()
 const prfStorage = usePrfStorage()
 const { theme, toggle: toggleTheme } = useTheme()
 
@@ -74,11 +72,10 @@ async function setBudgetMode(mode: 'n1' | 'n'): Promise<void> {
 
 // ── Passkey management ────────────────────────────────────────────────────────
 const webAuthnSupported = isWebAuthnSupported()
-const pinAvailable = typeof window !== 'undefined' && !!window.crypto?.subtle
+const cryptoAvailable = typeof window !== 'undefined' && !!window.crypto?.subtle
 const passkeyError = ref('')
 const passkeyLoading = ref(false)
 const newPasskeyName = ref('')
-const pinHasStored = ref(false)
 const prfHasStored = ref(false)
 
 async function registerPasskey(): Promise<void> {
@@ -89,6 +86,8 @@ async function registerPasskey(): Promise<void> {
     const credential = await createPasskey(options)
     await auth.webauthnRegisterComplete(credential, newPasskeyName.value || undefined)
     newPasskeyName.value = ''
+    // A new passkey may support PRF where the previous one did not
+    prfStorage.clearOfferDismissal()
   } catch (err: unknown) {
     passkeyError.value =
       err instanceof Error ? err.message : 'Failed to register passkey.'
@@ -106,9 +105,31 @@ async function removePasskey(id: number): Promise<void> {
   }
 }
 
-async function clearPin(): Promise<void> {
-  await pinStorage.clearStoredPassphrase()
-  pinHasStored.value = false
+const prfEnabling = ref(false)
+
+/** Wrap the in-memory passphrase with a passkey PRF output on this device. */
+async function enablePrfUnlock(): Promise<void> {
+  const passphrase = auth.sessionPassphrase
+  if (!passphrase) return
+  passkeyError.value = ''
+  prfEnabling.value = true
+  try {
+    const { options } = await auth.webauthnAuthBegin(auth.username ?? undefined)
+    const { prfOutput } = await getPasskey(options, true)
+    if (!prfOutput) {
+      // Same as on the unlock screen: no PRF here, stop offering it
+      prfStorage.dismissOffer()
+      passkeyError.value = 'This passkey cannot unlock encryption on this device.'
+      return
+    }
+    await prfStorage.storePrfPassphrase(prfOutput, passphrase)
+    prfStorage.clearOfferDismissal()
+    prfHasStored.value = true
+  } catch (err: unknown) {
+    passkeyError.value = err instanceof Error ? err.message : 'Failed to enable passkey unlock.'
+  } finally {
+    prfEnabling.value = false
+  }
 }
 
 async function clearPrfPassphrase(): Promise<void> {
@@ -122,7 +143,6 @@ onMounted(async () => {
     budgetMode.value = prefs.budget_mode
     await loadAll()
     await auth.loadWebAuthnCredentials()
-    pinHasStored.value = await pinStorage.hasStoredPassphrase()
     prfHasStored.value = prfStorage.hasPrfPassphrase()
   } catch {
     // 401 errors are handled by the client interceptor (redirect to login)
@@ -392,10 +412,10 @@ async function confirmReset(): Promise<void> {
       </div>
     </section>
 
-    <!-- Passkeys & PIN ──────────────────────────────────────────── -->
+    <!-- Passkeys ──────────────────────────────────────────── -->
     <section v-if="webAuthnSupported" class="card bg-base-100 shadow">
       <div class="card-body gap-4">
-        <h2 class="card-title text-lg">🔑 Passkeys & PIN</h2>
+        <h2 class="card-title text-lg">🔑 Passkeys</h2>
 
         <!-- Registered passkeys list -->
         <div v-if="auth.webauthnCredentials.length > 0" class="flex flex-col gap-2">
@@ -436,30 +456,37 @@ async function confirmReset(): Promise<void> {
 
         <p v-if="passkeyError" class="text-error text-sm">{{ passkeyError }}</p>
 
-        <!-- PIN management -->
-        <div class="divider text-xs">PIN</div>
-        <template v-if="pinAvailable">
-          <div v-if="pinHasStored" class="flex items-center justify-between">
-            <p class="text-sm">Your passphrase is saved on this device with a PIN.</p>
-            <button class="btn btn-ghost btn-sm text-error" @click="clearPin">Remove</button>
-          </div>
-          <p v-else class="text-base-content/50 text-sm">
-            No PIN set up. Unlock your encryption with your passphrase to be offered a PIN.
-          </p>
-        </template>
-        <p v-else class="text-base-content/50 text-sm">
-          ⚠️ PIN requires HTTPS. Connect securely to use this feature.
-        </p>
-
         <!-- Passkey unlock management -->
         <div class="divider text-xs">Passkey unlock</div>
-        <template v-if="webAuthnSupported && pinAvailable">
+        <template v-if="webAuthnSupported && cryptoAvailable">
           <div v-if="prfHasStored" class="flex items-center justify-between">
             <p class="text-sm">Your passphrase is saved on this device and unlocks via passkey.</p>
             <button class="btn btn-ghost btn-sm text-error" @click="clearPrfPassphrase">Remove</button>
           </div>
+          <div
+            v-else-if="auth.sessionPassphrase && auth.webauthnCredentials.length > 0"
+            class="flex items-center justify-between"
+          >
+            <p class="text-sm">Unlock with your passkey instead of typing your passphrase.</p>
+            <button
+              class="btn btn-outline btn-sm"
+              :disabled="prfEnabling"
+              @click="enablePrfUnlock"
+            >
+              <span v-if="prfEnabling" class="loading loading-spinner loading-xs"></span>
+              Enable on this device
+            </button>
+          </div>
+          <p v-else-if="auth.sessionPassphrase" class="text-base-content/50 text-sm">
+            Register a passkey above to unlock your encryption with it.
+          </p>
+          <!-- After a page reload the app stays unlocked but the passphrase is gone -->
+          <p v-else-if="auth.isEncrypted" class="text-base-content/50 text-sm">
+            No passkey unlock set up. Sign out and unlock with your passphrase to enable it on this
+            device.
+          </p>
           <p v-else class="text-base-content/50 text-sm">
-            No passkey unlock set up. Unlock your encryption with your passphrase to be offered this option.
+            Passkey unlock applies to accounts with encryption enabled.
           </p>
         </template>
         <p v-else class="text-base-content/50 text-sm">
