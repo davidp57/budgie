@@ -10,7 +10,6 @@ Implements the two-step categorization logic:
 from __future__ import annotations
 
 import logging
-import re
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -18,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from budgie.models.category_rule import CategoryRule
 from budgie.models.payee import Payee
 from budgie.schemas.categorizer import CategorizeResult
+from budgie.services import safe_regex
 from budgie.services.crypto import decrypt_str
 
 log = logging.getLogger(__name__)
@@ -141,22 +141,24 @@ async def categorize_transaction(
 
 
 def regex_matches(pattern: str, value: str) -> bool:
-    """Case-insensitive ``re.search`` that treats an invalid pattern as no match.
+    """Case-insensitive regex search that treats an unusable pattern as no match.
 
     Patterns are validated when a rule is written, but a rule stored before
-    that validation existed must make *that rule* fail, not the whole request.
+    the current validation must make *that rule* fail, not the whole request.
 
     Args:
         pattern: Regular expression stored in a rule.
         value: Transaction field value to test.
 
     Returns:
-        ``True`` if the pattern compiles and matches *value*.
+        ``True`` if the pattern is usable and matches *value*.
     """
     try:
-        return re.search(pattern, value, re.IGNORECASE) is not None
-    except re.error:
-        log.warning("Skipping category rule with invalid regex %r", pattern)
+        return safe_regex.search(pattern, value)
+    except ValueError:
+        log.warning(
+            "Skipping category rule with invalid or unsupported regex %r", pattern
+        )
         return False
 
 

@@ -3,7 +3,7 @@
 Tests verify that:
 - Users cannot access or modify resources owned by other users (IDOR).
 - File uploads are rejected when the payload exceeds the size limit.
-- Regex category rules with catastrophic-backtracking patterns are rejected.
+- Regex category rules the rule engine cannot run are rejected.
 - Budget/transaction month parameters are validated against YYYY-MM format.
 """
 
@@ -11,6 +11,7 @@ import datetime
 import io
 from unittest.mock import patch
 
+import pytest
 from budgie.models.category_rule import CategoryRule
 from budgie.models.transaction import Transaction
 from budgie.models.user import User
@@ -239,12 +240,13 @@ async def test_upload_too_large(client: AsyncClient) -> None:
 
 
 # ---------------------------------------------------------------------------
-# ReDoS protection — category rule regex validation
+# Category rule regex validation
 # ---------------------------------------------------------------------------
 
 
-async def test_redos_regex_rejected(client: AsyncClient) -> None:
-    """A regex pattern with catastrophic backtracking is rejected with 422."""
+@pytest.mark.parametrize("pattern", [r"shop(?!ping)", r"(a)\1", r"((.{9}){9}){9}"])
+async def test_unsupported_regex_rejected(client: AsyncClient, pattern: str) -> None:
+    """A regex the linear-time engine cannot run is rejected with 422."""
     token = await _register_and_login(client, "redos_user", "RedosPassword1")
     client.headers["Authorization"] = f"Bearer {token}"
 
@@ -259,11 +261,10 @@ async def test_redos_regex_rejected(client: AsyncClient) -> None:
     )
     cat_id = cat_resp.json()["id"]
 
-    # Pattern (a+)+ is a classic ReDoS pattern
     resp = await client.post(
         "/api/category-rules",
         json={
-            "pattern": "(a+)+",
+            "pattern": pattern,
             "match_field": "memo",
             "match_type": "regex",
             "category_id": cat_id,
@@ -604,7 +605,7 @@ async def test_reconciliation_view_hides_foreign_category_names(
 
 
 async def test_update_rule_regex_validated(auth_client: AsyncClient) -> None:
-    """A partial update cannot leave a rule with an invalid or ReDoS-prone regex."""
+    """A partial update cannot leave a rule with an invalid or unsupported regex."""
     cat = await _create_category(auth_client, "Food")
     # A contains rule may hold regex metacharacters: they are plain text there.
     contains = await auth_client.post(
@@ -619,10 +620,10 @@ async def test_update_rule_regex_validated(auth_client: AsyncClient) -> None:
     cases = [
         # switching only the match type turns the stored text into a regex
         (contains, {"match_type": "regex"}),
-        (contains, {"match_type": "regex", "pattern": "(a+)+$"}),
+        (contains, {"match_type": "regex", "pattern": "shop(?!ping)"}),
         # changing only the pattern of a rule that already is a regex
         (regex, {"pattern": "(unclosed"}),
-        (regex, {"pattern": "(a+)+$"}),
+        (regex, {"pattern": "shop(?!ping)"}),
         # null for a NOT NULL column
         (regex, {"pattern": None}),
         # inverted amount range on the merged rule

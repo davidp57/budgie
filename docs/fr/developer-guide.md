@@ -574,7 +574,9 @@ Règles évaluées par `priority DESC` :
 |---|---|---|
 | `payee` / `memo` | `contains` | `pattern.lower() in field.lower()` |
 | `payee` / `memo` | `exact` | `field.lower() == pattern.lower()` |
-| `payee` / `memo` | `regex` | `re.search(pattern, field, re.IGNORECASE)` |
+| `payee` / `memo` | `regex` | `safe_regex.search(pattern, field)` (RE2, sans tenir compte de la casse) |
+
+Les regex écrites par les utilisateurs passent par `services/safe_regex.py`, jamais par `re` : RE2 cherche en temps linéaire quel que soit le motif. Il n'a ni assertions avant/arrière, ni références arrière, ni `\Z`, et ses `\d`, `\w`, `\s` et `\b` ne connaissent que l'ASCII. Un motif qu'il refuse reçoit un `422` à l'écriture de la règle ; une règle déjà en base avec un tel motif est ignorée, avec un avertissement.
 
 Retourne `(category_id, "rule")` à la première correspondance, ou `(None, "none")`.
 

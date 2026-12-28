@@ -574,7 +574,9 @@ Rules evaluated by `priority DESC`:
 |---|---|---|
 | `payee` / `memo` | `contains` | `pattern.lower() in field.lower()` |
 | `payee` / `memo` | `exact` | `field.lower() == pattern.lower()` |
-| `payee` / `memo` | `regex` | `re.search(pattern, field, re.IGNORECASE)` |
+| `payee` / `memo` | `regex` | `safe_regex.search(pattern, field)` (RE2, ignores case) |
+
+User-written regexes go through `services/safe_regex.py`, never through `re`: RE2 matches in linear time whatever the pattern. It has no look-around, backreferences or `\Z`, and its `\d`, `\w`, `\s` and `\b` are ASCII-only. A pattern it refuses gets a `422` when the rule is written; a stored rule with such a pattern is skipped with a warning.
 
 Returns `(category_id, "rule")` on first match, or `(None, "none")`.
 
