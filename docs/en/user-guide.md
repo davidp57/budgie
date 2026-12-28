@@ -333,7 +333,7 @@ Categorization works in two steps:
 
 In **Settings → Rules**:
 - **Field**: search in payee name or memo
-- **Type**: contains, exact match, or regular expression
+- **Type**: contains, exact match, or regular expression ([RE2 syntax](https://github.com/google/re2/wiki/Syntax): no look-around such as `(?!…)`, no backreferences; `\w` does not include accented letters)
 - **Category**: the category to assign
 - **Priority**: higher priority rules are evaluated first
 - **Amount range** *(optional)*: restrict the rule to transactions whose absolute amount falls between a minimum and/or maximum value

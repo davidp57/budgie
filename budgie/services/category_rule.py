@@ -109,7 +109,7 @@ async def update_rule(
 
     Raises:
         ValueError: If the merged rule is invalid (null required field,
-            bad or ReDoS-prone regex, inverted amount range).
+            invalid or unsupported regex, inverted amount range).
         ForeignReferenceError: If the new category does not belong to the
             rule's owner.
     """

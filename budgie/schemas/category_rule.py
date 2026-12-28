@@ -1,13 +1,10 @@
 """Pydantic schemas for CategoryRule model."""
 
-import re
 from typing import Literal, Self
 
 from pydantic import BaseModel, Field, model_validator
 
-# Heuristic pattern that detects catastrophically backtracking constructs such as
-# ``(X+)+``, ``(X*)*``, ``(X+)*``.  These are rejected to mitigate ReDoS attacks.
-_REDOS_HEURISTIC = re.compile(r"\([^()]*[+*][^()]*\)[+*?]")
+from budgie.services.safe_regex import check_pattern
 
 MatchField = Literal["payee", "memo"]
 MatchType = Literal["contains", "exact", "regex"]
@@ -17,7 +14,7 @@ PATTERN_MAX_LENGTH = 100
 
 
 def check_rule_pattern(pattern: str, match_type: str) -> None:
-    """Validate a rule pattern for syntax errors and ReDoS risk.
+    """Validate that a regex rule pattern can be run by the rule engine.
 
     Only ``"regex"`` patterns are checked; other match types accept any text.
     Shared by the creation schema and by the update service, which must
@@ -29,20 +26,10 @@ def check_rule_pattern(pattern: str, match_type: str) -> None:
         match_type: One of ``"contains"``, ``"exact"``, ``"regex"``.
 
     Raises:
-        ValueError: If the regex does not compile or looks catastrophically
-            backtracking.
+        ValueError: If the regex is invalid or not supported.
     """
-    if match_type != "regex":
-        return
-    try:
-        re.compile(pattern)
-    except re.error as exc:
-        raise ValueError(f"Invalid regex pattern: {exc}") from exc
-    if _REDOS_HEURISTIC.search(pattern):
-        raise ValueError(
-            "Regex pattern may cause catastrophic backtracking (ReDoS). "
-            "Avoid nested quantifiers such as (X+)+ or (X*)*."
-        )
+    if match_type == "regex":
+        check_pattern(pattern)
 
 
 class CategoryRuleCreate(BaseModel):
@@ -83,7 +70,7 @@ class CategoryRuleCreate(BaseModel):
 
     @model_validator(mode="after")
     def validate_regex_pattern(self) -> Self:
-        """Validate regex patterns for syntax errors and ReDoS risk.
+        """Validate that a regex pattern can be run by the rule engine.
 
         Only applies when ``match_type`` is ``"regex"``.
         """

@@ -333,7 +333,7 @@ La catégorisation fonctionne en deux étapes :
 
 Dans **Paramètres → Règles** :
 - **Champ** : rechercher dans le nom du bénéficiaire ou le mémo
-- **Type** : contient, correspondance exacte, ou expression régulière
+- **Type** : contient, correspondance exacte, ou expression régulière ([syntaxe RE2](https://github.com/google/re2/wiki/Syntax) : pas d'assertions comme `(?!…)`, pas de références arrière ; `\w` ne comprend pas les lettres accentuées)
 - **Catégorie** : la catégorie à affecter
 - **Priorité** : les règles à haute priorité sont évaluées en premier
 - **Plage de montant** *(optionnel)* : limiter la règle aux transactions dont le montant absolu est compris entre un minimum et/ou un maximum (en centimes ou en euros selon l'affichage)
